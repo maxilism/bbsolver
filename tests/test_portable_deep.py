@@ -113,7 +113,7 @@ class DeepTests(unittest.TestCase):
         checksum = hashlib.sha256(forged).hexdigest()
         proof.with_name(checksum + ".trace").write_bytes(forged)
         text = self.ledger.read_text(encoding="utf-8").replace(proof.stem, checksum)
-        self.ledger.write_text(text.replace("\t6\t4\t", "\t7\t4\t"), encoding="utf-8")
+        self.ledger.write_text(text.replace("\t6\t4\t", "\t7\t4\t"), encoding="utf-8", newline="\r\n")
         summary = self.job().run()
         self.assertEqual((summary["failed_runs"], summary["certified"]), (1, 0))
         self.assertFalse(self.done.exists())

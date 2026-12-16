@@ -115,7 +115,7 @@ def _worker(cmd: list[str], request: str, deadline: float) -> str | None:
         return None
     if p.returncode:
         raise ValueError(f"packed worker exited with code {p.returncode}")
-    return p.stdout.decode("ascii")
+    return p.stdout.decode("ascii").replace("\r\n", "\n")
 
 
 def _replay(binary: str, prefix: str, text: str, deadline: float) -> PackedResult:

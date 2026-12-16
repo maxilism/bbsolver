@@ -229,12 +229,13 @@ class NativeExecutionTests(unittest.TestCase):
             header, "L\t0junk", "R\t0", "M\t0:0:0",
             header, "L\t0", "R\t0", "M\t0:0:0suffix",
             "V\t0RA0RA\tA\tNH_FAR\tL\t1", "F\t00\t1,2\t1,2\t2extra",
-            "V\t1RZ---\tA\tHALT\t1\t1\x00junk", "V\t1RZ---\tA\tHALT\t1\t1",
+            "V\t1RZ---\tA\tHALT\t1\t1\x00junk", "V\t1RZ---\tA\tHALT\t1\t1\x1ajunk",
+            "V\t1RZ---\tA\tHALT\t1\t1",
         ])
         proc = subprocess.run([str(path)], input=stream.encode(), capture_output=True, timeout=10)
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual([line.partition(b"\t")[0] for line in proc.stdout.splitlines()],
-                         [b"OK", b"OK"] + [b"FAIL"] * 5 + [b"OK"])
+                         [b"OK", b"OK"] + [b"FAIL"] * 6 + [b"OK"])
 
 
 if __name__ == "__main__":

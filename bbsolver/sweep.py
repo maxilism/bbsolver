@@ -83,7 +83,7 @@ def _run(binary, request, deadline):
         return None
     if p.returncode:
         raise ValueError(f"sweep worker exited with code {p.returncode}")
-    return p.stdout.decode("ascii")
+    return p.stdout.decode("ascii").replace("\r\n", "\n")
 
 
 def _replay(binary, launch, candidate, max_actions, deadline):

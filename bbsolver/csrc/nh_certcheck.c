@@ -20,9 +20,12 @@
 #include <stdio.h>
 #include "checked_alloc.h"
 #include <stdlib.h>
-#include <stdint.h>
+#include <inttypes.h>
 #include <string.h>
-#include <limits.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 typedef struct { int wr[8][2], mv[8][2], nx[8][2]; int nstates; } Machine;
 
@@ -57,27 +60,27 @@ static int load_machine(const char* s, Machine* m) {
 }
 
 /* growable two-way tape: cell x lives at c[x + org]; grows by doubling so memory follows the visited span */
-typedef struct { uint8_t* c; long org, size; } Tape;
+typedef struct { uint8_t* c; int64_t org, size; } Tape;
 static void tape_new(Tape* t) { t->size = 1024; t->org = 512; t->c = bb_calloc((size_t)t->size, 1); }
 static void tape_free(Tape* t) { free(t->c); }
-static uint8_t* tape_at(Tape* t, long x) {
+static uint8_t* tape_at(Tape* t, int64_t x) {
     while (x + t->org < 0 || x + t->org >= t->size) {
-        long nsize = t->size * 2, shift = t->size / 2;
+        int64_t nsize = t->size * 2, shift = t->size / 2;
         uint8_t* nc = bb_calloc((size_t)nsize, 1);
         memcpy(nc + shift, t->c, (size_t)t->size);
         free(t->c); t->c = nc; t->org += shift; t->size = nsize;
     }
     return &t->c[x + t->org];
 }
-static int tape_read(const Tape* t, long x) { long i = x + t->org; return (i < 0 || i >= t->size) ? 0 : t->c[i]; }
+static int tape_read(const Tape* t, int64_t x) { int64_t i = x + t->org; return (i < 0 || i >= t->size) ? 0 : t->c[i]; }
 static void tape_copy(Tape* dst, const Tape* src) {
     dst->size = src->size; dst->org = src->org; dst->c = bb_malloc((size_t)src->size, 1); memcpy(dst->c, src->c, (size_t)src->size);
 }
 
-static int check_halt(const Machine* m, int st, long steps, long ones) {
+static int check_halt(const Machine* m, int st, int64_t steps, int64_t ones) {
     Tape t; tape_new(&t);
-    long h = 0, cnt = 0; int q = st, ok = 0;
-    for (long i = 1; i <= steps; i++) {
+    int64_t h = 0, cnt = 0; int q = st, ok = 0;
+    for (int64_t i = 1; i <= steps; i++) {
         uint8_t* cell = tape_at(&t, h); int b = *cell;
         cnt += m->wr[q][b] - b; *cell = (uint8_t)m->wr[q][b];
         h += m->mv[q][b];
@@ -103,15 +106,15 @@ static int check_graph(const Machine* m, int st) {
     return 1;
 }
 
-static int check_cycler(const Machine* m, int st, long t0, long t1) {
+static int check_cycler(const Machine* m, int st, int64_t t0, int64_t t1) {
     if (!(0 <= t0 && t0 < t1)) return 0;
     Tape t, snap = {0}; tape_new(&t);
-    long h = 0, h0 = 0, lo = 0, hi = 0; int q = st, q0 = -1, ok = 0;
-    for (long i = 0; i <= t1; i++) {
+    int64_t h = 0, h0 = 0, lo = 0, hi = 0; int q = st, q0 = -1, ok = 0;
+    for (int64_t i = 0; i <= t1; i++) {
         if (i == t0) { tape_copy(&snap, &t); h0 = h; q0 = q; }
         if (i == t1) {
             ok = (q == q0 && h == h0);
-            for (long x = lo; x <= hi && ok; x++) if (tape_read(&snap, x) != tape_read(&t, x)) ok = 0;
+            for (int64_t x = lo; x <= hi && ok; x++) if (tape_read(&snap, x) != tape_read(&t, x)) ok = 0;
             break;
         }
         uint8_t* cell = tape_at(&t, h); int b = *cell;
@@ -127,11 +130,11 @@ static int check_cycler(const Machine* m, int st, long t0, long t1) {
     return ok;
 }
 
-static int check_tc(const Machine* m, int st, char side, long t0, long t1) {
+static int check_tc(const Machine* m, int st, char side, int64_t t0, int64_t t1) {
     if (!(0 < t0 && t0 < t1) || (side != 'L' && side != 'R')) return 0;
     Tape t, snap = {0}; tape_new(&t);
-    long h = 0, lo = 0, hi = 0, p0 = 0, far = 0; int q = st, q0 = -1, ok = 0;
-    for (long i = 1; i <= t1; i++) {
+    int64_t h = 0, lo = 0, hi = 0, p0 = 0, far = 0; int q = st, q0 = -1, ok = 0;
+    for (int64_t i = 1; i <= t1; i++) {
         uint8_t* cell = tape_at(&t, h); int b = *cell;
         *cell = (uint8_t)m->wr[q][b];
         h += m->mv[q][b];
@@ -149,11 +152,11 @@ static int check_tc(const Machine* m, int st, char side, long t0, long t1) {
         }
         if (i == t1) {
             if (!rec || q != q0) break;
-            long D = (side == 'L') ? (far - p0) : (p0 - far);
+            int64_t D = (side == 'L') ? (far - p0) : (p0 - far);
             if (D < 0) break;
             ok = 1;
-            for (long k = 0; k <= D && ok; k++) {
-                long a = (side == 'L') ? (p0 + k) : (p0 - k), c = (side == 'L') ? (h + k) : (h - k);
+            for (int64_t k = 0; k <= D && ok; k++) {
+                int64_t a = (side == 'L') ? (p0 + k) : (p0 - k), c = (side == 'L') ? (h + k) : (h - k);
                 if (tape_read(&snap, a) != tape_read(&t, c)) ok = 0;
             }
         }
@@ -242,7 +245,7 @@ static size_t lower_kx(const KX* v, size_t n, uint64_t key) {
 #define MAX_HISTORY 4
 #define PHASE_OF(g) ((int)((g) >> 60))
 #define PHASE_BITS (0xFULL << 60)
-static int check_ngram(const Machine* m, int st, int n, int k, int B, char* lL, char* lR, char* lM, long left, long right, long middle) {
+static int check_ngram(const Machine* m, int st, int n, int k, int B, char* lL, char* lR, char* lM, int64_t left, int64_t right, int64_t middle) {
     if (n < 1 || n > 60 || k < 0 || k > MAX_HISTORY) return 0;
     int bits = 1 + 4 * k;
     if (n * bits > 60 || m->nstates > 8 || B < 1 || B > 15 || (B > 1 && n * bits > 56)) return 0;
@@ -306,7 +309,7 @@ static int check_ngram(const Machine* m, int st, int n, int k, int B, char* lL, 
  * '+' means "at least T blocks"; below each stack the tape is blank forever.
  */
 #define WMAX 96
-typedef struct { char w[28]; long c; } WItem;                 /* c = -1 for '+' */
+typedef struct { char w[28]; int64_t c; } WItem;                 /* c = -1 for '+' */
 typedef struct { int q, dir, n[2]; WItem s[2][WMAX]; } WCfg;  /* s[0] left, s[1] right */
 static int cmp_str(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
 
@@ -324,9 +327,9 @@ static int w_parse(const char* t, int len, int nstates, WCfg* c) {
             p++;
             if (*p == '+') { it->c = -1; p++; }
             else {
-                long v = 0;
+                int64_t v = 0;
                 while (*p >= '0' && *p <= '9') {
-                    if (v > (LONG_MAX - (*p - '0')) / 10) return 0;
+                    if (v > (INT64_MAX - (*p - '0')) / 10) return 0;
                     v = 10 * v + (*p++ - '0');
                 }
                 if (v == 0) return 0;
@@ -353,16 +356,16 @@ static void w_print(const WCfg* c, int len, char* out) {
             *o++ = ':';
             if (item->c < 0) *o++ = '+';
             else if (item->c < 10) *o++ = (char)('0' + item->c);
-            else o += sprintf(o, "%ld", item->c);
+            else o += sprintf(o, "%" PRId64, item->c);
         }
     }
     *o = 0;
 }
-static int w_push(WCfg* c, int z, const char* w, int len, long T) {
+static int w_push(WCfg* c, int z, const char* w, int len, int64_t T) {
     int blank = 1;
     for (int j = 0; j < len; j++) if (w[j] != '0') blank = 0;
     if (c->n[z] > 0 && strcmp(c->s[z][0].w, w) == 0) {
-        long count = c->s[z][0].c;
+        int64_t count = c->s[z][0].c;
         if (count >= 0) c->s[z][0].c = count >= T - 1 ? -1 : count + 1;
         return 1;
     }
@@ -372,7 +375,7 @@ static int w_push(WCfg* c, int z, const char* w, int len, long T) {
     strcpy(c->s[z][0].w, w); c->s[z][0].c = (1 >= T) ? -1 : 1; c->n[z]++;
     return 1;
 }
-static int check_repwl(const Machine* m, int st, int len, long T, char* line, long expected) {
+static int check_repwl(const Machine* m, int st, int len, int64_t T, char* line, int64_t expected) {
     if (len < 1 || len > 24 || T < 1 || line[0] != 'W') return 0;
     size_t n = 0, cap = 1024; char** cf = bb_malloc(cap, sizeof(char*));
     for (char* p = line + 1; *p == '\t'; ) {
@@ -408,7 +411,7 @@ static int check_repwl(const Machine* m, int st, int len, long T, char* line, lo
             if (d->n[z] == 0) { memset(blk, '0', (size_t)len); blk[len] = 0; }
             else {
                 strcpy(blk, d->s[z][0].w);
-                long rem = (d->s[z][0].c < 0) ? (o == 0 ? -1 : T - 1) : d->s[z][0].c - 1;
+                int64_t rem = (d->s[z][0].c < 0) ? (o == 0 ? -1 : T - 1) : d->s[z][0].c - 1;
                 if (rem == 0) { memmove(&d->s[z][0], &d->s[z][1], sizeof(WItem) * (size_t)(d->n[z] - 1)); d->n[z]--; }
                 else d->s[z][0].c = rem;
             }
@@ -495,16 +498,16 @@ static int check_far(const Machine* m0, int st, char orient, int N, char* line) 
 }
 
 /* Fields of a verdict line.  A number is a plain decimal (digits only: no sign, no blanks, no leading zero, no
- * trailing text) that fits a long; anything else fails the verdict.  The line is echoed verbatim on acceptance,
+ * trailing text) that fits a signed 64-bit integer.  The line is echoed verbatim on acceptance,
  * so what is echoed must be exactly what was checked. */
-static int field_num(const char** pp, long* out) {
+static int field_num(const char** pp, int64_t* out) {
     const char* p = *pp;
     if (*p != '\t') return 0;
     p++;
     if (*p < '0' || *p > '9' || (*p == '0' && p[1] >= '0' && p[1] <= '9')) return 0;
-    long v = 0;
+    int64_t v = 0;
     for (; *p >= '0' && *p <= '9'; p++) {
-        if (v > (LONG_MAX - (*p - '0')) / 10) return 0;
+        if (v > (INT64_MAX - (*p - '0')) / 10) return 0;
         v = v * 10 + (*p - '0');
     }
     if (*p && *p != '\t') return 0;
@@ -517,18 +520,38 @@ static int field_char(const char** pp, char* out) {
     *out = p[1]; *pp = p + 2;
     return 1;
 }
-static int in_range(long v, long lo, long hi) { return v >= lo && v <= hi; }
+static int in_range(int64_t v, int64_t lo, int64_t hi) { return v >= lo && v <= hi; }
 
 /* One line of push-back: a certificate body that is cut short must not swallow the verdict line after it. */
-static char* pend_buf = NULL; static size_t pend_cap = 0; static long pend_len = 0;
-static long get_line(char** buf, size_t* cap) {
+static char* pend_buf = NULL; static size_t pend_cap = 0, pend_len = 0;
+static size_t get_line(char** buf, size_t* cap) {
     if (pend_len) {
-        long len = pend_len; pend_len = 0;
+        size_t len = pend_len; pend_len = 0;
         char* t = *buf; size_t tc = *cap;
         *buf = pend_buf; *cap = pend_cap; pend_buf = t; pend_cap = tc;
         return len;
     }
-    long len = (long)getline(buf, cap, stdin);
+#ifdef _WIN32
+    /* Count bytes even past an embedded NUL. MinGW lacks getline. */
+    size_t len = 0;
+    int ch;
+    while ((ch = getc(stdin)) != EOF) {
+        if (len + 1 >= *cap) {
+            *cap = *cap ? bb_bytes(*cap, 2) : 4096;
+            *buf = bb_realloc(*buf, *cap, 1);
+        }
+        (*buf)[len++] = (char)ch;
+        if (ch == '\n') break;
+    }
+    if (ferror(stdin)) { perror("certificate input"); exit(2); }
+    if (!len) return 0;
+    (*buf)[len] = 0;
+#else
+    ssize_t n = getline(buf, cap, stdin);
+    if (n < 0 && feof(stdin)) return 0;
+    if (n < 0 || ferror(stdin)) { perror("certificate input"); exit(2); }
+    size_t len = (size_t)n;
+#endif
     if (len >= 2 && (*buf)[len - 2] == '\r' && (*buf)[len - 1] == '\n') {
         (*buf)[len - 2] = '\n';
         (*buf)[--len] = 0;
@@ -537,15 +560,15 @@ static long get_line(char** buf, size_t* cap) {
 }
 /* read one certificate body line that must start with `tag`; any other line is pushed back and the body is incomplete */
 static int read_body(char** buf, size_t* cap, char tag) {
-    long len = get_line(buf, cap);
-    if (len <= 0) return 0;
+    size_t len = get_line(buf, cap);
+    if (!len) return 0;
     if ((*buf)[0] != tag) {
         char* t = pend_buf; size_t tc = pend_cap;
         pend_buf = *buf; pend_cap = *cap; *buf = t; *cap = tc; pend_len = len;
         return 0;
     }
     if ((*buf)[len - 1] == '\n') (*buf)[--len] = 0;
-    return memchr(*buf, 0, (size_t)len) == NULL;
+    return memchr(*buf, 0, len) == NULL;
 }
 
 /* Error text can itself contain record separators understood by consumers
@@ -560,23 +583,27 @@ static void error_text(const char* line, size_t len, int raw) {
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    /* Preserve ASCII SUB in claims and the exact bytes of raw diagnostics. */
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 2;
+#endif
     int raw_errors = argc == 2 && !strcmp(argv[1], "--raw-errors");
     char *line = NULL, *l1 = NULL, *l2 = NULL, *l3 = NULL; size_t cap = 0, c1 = 0, c2 = 0, c3 = 0;
-    long nok = 0, nfail = 0, nunk = 0;
-    long len;
+    int64_t nok = 0, nfail = 0, nunk = 0;
+    size_t len;
     while ((len = get_line(&line, &cap)) > 0) {
-        if (line[0] != 'V') { if (line[0] == 'E') { error_text(line, (size_t)len, raw_errors); nfail++; } continue; }
+        if (line[0] != 'V') { if (line[0] == 'E') { error_text(line, len, raw_errors); nfail++; } continue; }
         if (line[len - 1] == '\n') line[--len] = 0;
         /* Check the whole record before using C string operations. In particular,
          * an embedded NUL must never shorten a claim to a valid prefix. */
-        long i = 0;
+        size_t i = 0;
         while (i < len && (line[i] == '\t' || (line[i] >= ' ' && line[i] <= '~'))) i++;
         if (i != len) {
             fputs("FAIL\tparse\t", stdout);
-            error_text(line, (size_t)len, raw_errors);
+            error_text(line, len, raw_errors);
             putchar('\n'); nfail++; continue;
         }
-        char tbl[80], verdict[16], stc; long a = 0, b = 0, c = 0, d = 0, e = 0; char side = '?';
+        char tbl[80], verdict[16], stc; int64_t a = 0, b = 0, c = 0, d = 0, e = 0; char side = '?';
         /* exactly:  V <tab> table <tab> one start letter <tab> verdict [<tab> arguments]  */
         const char* args = NULL;
         {
@@ -600,7 +627,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(verdict, "NH_CYCLER")) { if (field_num(&args, &a) && field_num(&args, &b) && !*args) ok = check_cycler(&m, st, a, b); }
         else if (!strcmp(verdict, "NH_TC")) { if (field_char(&args, &side) && field_num(&args, &a) && field_num(&args, &b) && !*args) ok = check_tc(&m, st, side, a, b); }
         else if (!strcmp(verdict, "NH_NGRAM")) {
-            long B = 1;
+            int64_t B = 1;
             int good = field_num(&args, &a) && field_num(&args, &b) && field_num(&args, &c) && field_num(&args, &d) && field_num(&args, &e);
             if (good && *args == '\t') good = field_num(&args, &B);           /* optional sixth field: position modulus */
             good = good && !*args && in_range(a, 1, 60) && in_range(b, 0, MAX_HISTORY) && in_range(B, 1, 15);
@@ -624,6 +651,6 @@ int main(int argc, char** argv) {
         else if (ok) { printf("OK\t%s\n", rest); nok++; }
         else { printf("FAIL\t%s\n", rest); nfail++; }
     }
-    fprintf(stderr, "nh_certcheck: OK=%ld FAIL=%ld UNK=%ld\n", nok, nfail, nunk);
+    fprintf(stderr, "nh_certcheck: OK=%" PRId64 " FAIL=%" PRId64 " UNK=%" PRId64 "\n", nok, nfail, nunk);
     return nfail ? 1 : 0;
 }

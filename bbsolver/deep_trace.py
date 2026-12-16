@@ -63,7 +63,7 @@ class TraceStage:
                     _require(not audit, f"incomplete trace receipt at byte {offset}")
                     stream.truncate(offset)
                     break
-                row = line[:-1].decode('utf-8').split('\t')
+                row = line[:-1].removesuffix(b'\r').decode('utf-8').split('\t')
                 _require(len(row) == 14 and row[3] == 'V' and row[9] == 'm=trace',
                          f'malformed trace receipt at byte {offset}')
                 idx = row[0]
