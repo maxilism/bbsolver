@@ -8,8 +8,15 @@ Install from the source directory with Python 3.10 or later.
 
 ```sh
 python3 -m pip install .
-bbsolver --help
 ```
+
+Run the two-state Busy Beaver champion.
+
+```sh
+bbsolver run 1RB1LB_1LA1RZ
+```
+
+It halts after 6 steps with 4 ones on the tape.
 
 [Usage](docs/usage.md) · [Examples](docs/examples.md) · [Python API](docs/machines.md#use-the-public-python-api)
 
