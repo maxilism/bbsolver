@@ -318,6 +318,28 @@ class DecisionTests(unittest.TestCase):
             self.assertEqual([t for t, _ in decide.check_file(path, "both")], ["OK"] * 4)
 
     @unittest.skipUnless(HAVE_C, "needs a C compiler")
+    def test_neighbor_results_match_separate_runs(self):
+        # A1 changes off the blank path. B0 changes on it, including when
+        # only the proof search runs. Restore the first table after a miss.
+        tables = ["1RB---_0RB---", "1RB1LA_0RB---", "1RB1LA_1RZ---",
+                  "1RB1LA_0RZ---", "1RB---_0RB---"]
+        pairs = [(t, "A") for t in tables]
+        for steps, grams, words in [(8, "", ""), (0, "2,0,1000", ""), (0, "", "1,2,1000")]:
+            stage = dict(name="one", prover="decide", steps=steps, ngram=grams, repwl=words)
+            with self.subTest(stage=stage), TemporaryDirectory() as tmp:
+                def run(size):
+                    path = Path(tmp, str(size))
+                    rows = decide.decide_pairs(pairs, stages=[stage], checker="both",
+                                               threads=1, chunk=size, cert_out=path)
+                    self.assertFalse(any(r["rejected"] for r in rows))
+                    return rows, path.read_bytes()
+
+                together = run(len(pairs))
+                self.assertEqual(together, run(1))
+                self.assertEqual(together[0][0]["status"], "NONHALT")
+                self.assertEqual(together[0][2]["status"], "HALT" if steps else "UNKNOWN")
+
+    @unittest.skipUnless(HAVE_C, "needs a C compiler")
     def test_before_halt_and_invalid_history(self):
         stage = dict(name="short", prover="decide", steps=5, ngram="1,4,1000", repwl="1,2,100")
         pair = [(BB2, "A")]

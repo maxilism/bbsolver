@@ -16,8 +16,8 @@ if (root / "bbsolver" / "__init__.py").is_file():
     sys.path.insert(0, str(root))
 
 from bbsolver import __version__
-from bbsolver.batch import BACKENDS, DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, MAX_STEPS, _machines, _runs
-from bbsolver.cli.batch import _tables
+from bbsolver.batch import EXECUTION_BACKENDS, MAX_STEPS, _batch_size, _machines, _runs
+from bbsolver.cli.batch import _backend_flags, _tables
 
 
 def encode(row):
@@ -129,7 +129,7 @@ def verify(work, spec, stamp, i, sink=None):
     offset, count = bounds(spec, i)
     # Bind the results to both this manifest and this position in the stream.
     digest = sha256(stamp + encode(i))
-    backend = None
+    backends = set()
     n = 0
     with (directory / "results.jsonl").open("rb") as src:
         for n, text in enumerate(_tables(src), 1):
@@ -139,22 +139,22 @@ def verify(work, spec, stamp, i, sink=None):
                     and row["line"] == offset + n, f"invalid line in shard {i}")
             require(row.get("status") in ("HALT", "STEP_LIMIT", "UNDEFINED") and data == encode(row),
                     f"invalid result in shard {i}")
-            require(row.get("backend") in BACKENDS[1:] and backend in (None, row["backend"]),
-                    f"invalid backend in shard {i}")
-            backend = row["backend"]
+            require(row.get("backend") in EXECUTION_BACKENDS, f"invalid backend in shard {i}")
+            backends.add(row["backend"])
             digest.update(data)
             if sink is not None:
                 sink.write(data)
     require(n == count and checksum(digest) == metadata(directory / "result.sha256"),
             f"shard {i} output mismatch")
-    return backend
+    require(len(backends) == 1 or backends <= {"cuda", "c", "python"}, f"mixed backends in shard {i}")
+    return ", ".join(sorted(backends))
 
 
 def run(args):
     work, i = args.work, args.id
     spec, stamp, size = load(work)
     require(0 <= i < size, f"invalid shard ID {i}")
-    require(1 <= args.batch_size <= MAX_BATCH_SIZE, f"batch size must be 1 to {MAX_BATCH_SIZE}")
+    batch_size = _batch_size(args.backend, args.batch_size)
     target = work / f"done-{i}"
     offset, count = bounds(spec, i)
     with (work / "inputs.sha256").open("rb") as index:
@@ -167,11 +167,13 @@ def run(args):
         with TemporaryDirectory(dir=work) as tmp:
             stage = Path(tmp)
             results = _runs(records, spec["steps"], undefined=spec["undefined"],
-                            backend=args.backend, batch_size=args.batch_size)
+                            backend=args.backend, batch_size=batch_size)
             digest = sha256(stamp + encode(i))
+            backends = set()
             n = 0
             with (stage / "results.jsonl").open("wb") as out:
                 for n, (backend, result) in enumerate(results, 1):
+                    backends.add(backend)
                     data = encode({"line": offset + n, "backend": backend, **result.to_dict()})
                     digest.update(data)
                     out.write(data)
@@ -185,7 +187,7 @@ def run(args):
                     raise
                 print(f"shard {i} already complete ({verify(work, spec, stamp, i)})")
                 return
-    print(f"shard {i} complete ({backend})")
+    print(f"shard {i} complete ({', '.join(sorted(backends))})")
 
 
 def merge(args):
@@ -219,8 +221,7 @@ def main():
     worker = modes.add_parser("run", help="complete one shard or verify an existing result")
     worker.add_argument("work", type=Path)
     worker.add_argument("id", type=int, help="zero-based shard ID")
-    worker.add_argument("--backend", choices=BACKENDS, default="auto")
-    worker.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
+    _backend_flags(worker)
     worker.set_defaults(action=run)
     collect = modes.add_parser("merge", help="verify all shards and write a new JSON Lines file")
     collect.add_argument("work", type=Path)
@@ -229,7 +230,7 @@ def main():
     args = parser.parse_args()
     try:
         args.action(args)
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, MemoryError) as exc:
         parser.error(str(exc))
 
 

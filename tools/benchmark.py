@@ -50,11 +50,11 @@ def digest(data):
     return sha256(encoded).hexdigest()
 
 
-def measure(run_batch, machines, args, backend, reference):
+def measure(run_batch, machines, args, backend, batch_size, reference):
     samples = []
     for trial in range(args.repeat + 1):
         start = perf_counter_ns()
-        results = list(run_batch(machines, args.steps, backend=backend, batch_size=args.batch_size))
+        results = list(run_batch(machines, args.steps, backend=backend, batch_size=batch_size))
         samples.append((perf_counter_ns() - start) / 1e9)
 
         if len(results) != len(machines):
@@ -74,13 +74,18 @@ def measure(run_batch, machines, args, backend, reference):
         raise ValueError("timing resolution too low. Increase --size or --steps")
     timing = {
         "backend": backend,
+        "batch_size": batch_size,
         "first_seconds": samples[0],
         "warm_seconds": samples[1:],
         "median_seconds": elapsed,
         "machines_per_second": len(machines) / elapsed,
         "steps_per_second": sum(r.steps for r in reference) / elapsed,
     }
-    if backend.startswith("jax-"):
+    if backend == "cuda":
+        from bbsolver._batch_cuda import device_name
+
+        timing["device"] = device_name()
+    elif backend.startswith("jax-"):
         import jax
 
         timing["jax_version"] = jax.__version__
@@ -93,7 +98,14 @@ def benchmark(args):
     if (root / "bbsolver" / "__init__.py").is_file():
         sys.path.insert(0, str(root))
     from bbsolver import Machine, __version__
-    from bbsolver.batch import run_batch
+    from bbsolver.batch import MAX_BATCH_SIZE, _batch_size, run_batch
+
+    widths = {}
+    for backend in args.backends:
+        size = args.batch_size
+        if size is not None and "cuda" in args.backends and backend != "cuda":
+            size = min(size, MAX_BATCH_SIZE)
+        widths[backend] = _batch_size(backend, size)
 
     report = {
         "bbsolver": __version__,
@@ -111,7 +123,7 @@ def benchmark(args):
         reference = None
         timings = []
         for backend in args.backends:
-            timing, reference = measure(run_batch, machines, args, backend, reference)
+            timing, reference = measure(run_batch, machines, args, backend, widths[backend], reference)
             timings.append(timing)
         if name == "scan" and any(
             r.status != "STEP_LIMIT" or r.steps != args.steps or abs(r.head) != args.steps
@@ -134,17 +146,18 @@ def display(report):
     print(f"bbsolver {report['bbsolver']}  Python {report['python']}  {report['host']}")
     print(TIMING)
     p = report["parameters"]
-    print(f"size={p['size']}  steps={p['steps']}  batch_size={p['batch_size']}  "
-          f"seed={p['seed']}  warm repeats={p['repeat']}")
+    print(f"size={p['size']}  steps={p['steps']}  seed={p['seed']}  warm repeats={p['repeat']}")
     for data in report["workloads"]:
         counts = "  ".join(f"{key}={n}" for key, n in sorted(data["statuses"].items()))
         print(f"\n{data['name']}  {data['executed_steps']:,} executed steps  {counts}")
         print("Input SHA-256 ", data["input_sha256"])
         print("Result SHA-256", data["result_sha256"])
-        print("Backend      First (ms)   Warm median (ms)    Machines/s        Steps/s")
+        print("Backend      Batch   First (ms)   Warm median (ms)    Machines/s        Steps/s")
         for t in data["timings"]:
-            device = f"  JAX {t['jax_version']} on {t['device']}" if "device" in t else ""
-            print(f"{t['backend']:<10} {t['first_seconds']*1000:12.3f} "
+            device = f"  {t['device']}" if "device" in t else ""
+            if "jax_version" in t:
+                device = f"  JAX {t['jax_version']} on {t['device']}"
+            print(f"{t['backend']:<10} {t['batch_size']:>7} {t['first_seconds']*1000:12.3f} "
                   f"{t['median_seconds']*1000:18.3f} {t['machines_per_second']:13,.1f} "
                   f"{t['steps_per_second']:14,.1f}{device}")
     print("\nAll calls matched the Python reference in input order.")
@@ -152,7 +165,7 @@ def display(report):
 
 def backends(text):
     names = [name.strip() for name in text.split(",")]
-    allowed = ("python", "c", "jax-cpu", "jax-gpu", "jax-tpu")
+    allowed = ("python", "c", "cuda", "jax-cpu", "jax-gpu", "jax-tpu")
     if any(name not in allowed for name in names):
         raise argparse.ArgumentTypeError("choose comma-separated names from " + ", ".join(allowed))
     return list(dict.fromkeys(["python", *names]))
@@ -163,23 +176,24 @@ def main():
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     parser.add_argument("--backends", type=backends, default="python,c",
-                        help="comma-separated python,c,jax-cpu,jax-gpu,jax-tpu. Python always runs first")
+                        help="comma-separated python,c,cuda,jax-cpu,jax-gpu,jax-tpu. Python always runs first")
     parser.add_argument("--workload", choices=("both", "mixed", "scan"), default="both",
                         help="random tables with early stops or unidirectional scans")
     parser.add_argument("--size", type=int, default=128, help="machines per workload")
-    parser.add_argument("--batch-size", type=int, default=128, help="batch width passed to run_batch")
+    parser.add_argument("--batch-size", type=int,
+                        help="override backend defaults. Widths over 4096 apply only to CUDA")
     parser.add_argument("--steps", type=int, default=1024, help="transition limit per machine")
     parser.add_argument("--seed", type=int, default=1729, help="table generation seed")
     parser.add_argument("--repeat", type=int, default=3, help="timed repetitions after the first call")
     parser.add_argument("--json", action="store_true", help="emit a JSON report with all timing samples")
     args = parser.parse_args()
-    if args.size < 1 or args.repeat < 1 or args.batch_size < 1:
-        parser.error("--size, --repeat and --batch-size must be positive")
+    if args.size < 1 or args.repeat < 1:
+        parser.error("--size and --repeat must be positive")
     if args.steps < 0:
         parser.error("--steps must be nonnegative")
     try:
         report = benchmark(args)
-    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, MemoryError) as exc:
         parser.error(str(exc))
     if args.json:
         print(json.dumps(report, indent=2))

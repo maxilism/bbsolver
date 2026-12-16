@@ -3,7 +3,9 @@
 from contextlib import nullcontext
 import sys
 
-from ..batch import BACKENDS, DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, MAX_LINE, MAX_STEPS, _runs
+from ..batch import (
+    BACKENDS, CUDA_MAX_BATCH_SIZE, DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, MAX_LINE, MAX_STEPS, _runs,
+)
 from .display import add_format_flags, step_count, use_human
 
 
@@ -16,13 +18,19 @@ def add_subparser(modes):
     )
     parser.add_argument("file", help="one compact table or JSON array per line, or - for standard input")
     parser.add_argument("--steps", required=True, type=int, help=f"per-machine budget (0 to {MAX_STEPS})")
-    parser.add_argument("--backend", choices=BACKENDS, default="auto",
-                        help="auto (default) uses C for large chunks if available, else Python")
-    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
-                        help=f"maximum machines per chunk (1 to {MAX_BATCH_SIZE}, default %(default)s)")
+    _backend_flags(parser)
     parser.add_argument("--undefined", choices=("stop", "1RZ"), default="stop",
                         help="stop at a missing slot (default) or treat it as 1RZ")
     add_format_flags(parser, redirected="JSON Lines")
+
+
+def _backend_flags(parser):
+    parser.add_argument("--backend", choices=BACKENDS, default="auto",
+                        help="auto (default) uses C or Python. cuda-auto tries CUDA first "
+                             "for binary tables with up to eight states")
+    parser.add_argument("--batch-size", type=int,
+                        help=f"machines per chunk (default {DEFAULT_BATCH_SIZE}, max {MAX_BATCH_SIZE}). "
+                             f"Both CUDA modes default to their maximum of {CUDA_MAX_BATCH_SIZE}")
 
 
 def _tables(stream):

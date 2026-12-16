@@ -6,11 +6,12 @@ import os
 import random
 import unittest
 from contextlib import redirect_stdout
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from bbsolver import Machine, _cbuild, run
 from bbsolver.cli import main
-from bbsolver.cli.discovery import _records
+from bbsolver.cli.discovery import _prefilter, _records
 from bbsolver.discovery import _History, _cut, _probe, priority, scan
 from bbsolver.labels import state_label
 from bbsolver.neighbors import neighbors, rooted_key
@@ -174,6 +175,35 @@ class SearchTests(unittest.TestCase):
     @unittest.skipUnless(_cbuild.have_compiler(), "needs a C compiler")
     def test_c_prefix(self):
         self.check_prefix("c")
+        self.check_survivors("c")
+
+    def check_survivors(self, backend):
+        # B reaches a missing A slot in one move. Preserve duplicates and starts.
+        machines = [Machine(m) for m in ("------_1LA---", "1RB---_1LB---", "0RZ---", "1RA---")]
+        cases = [(m, state_label(q)) for m in machines for q in range(m.states)]
+        cases *= 22  # Cross the 128-row C chunk boundary.
+        if backend == "cuda-auto":
+            cases.insert(1, (Machine("2RA------"), "A"))
+        with patch("bbsolver._batch_c._results", side_effect=AssertionError("decoded observations")):
+            for steps in (0, 1, 2, 8):
+                for policy in ("stop", "1RZ"):
+                    args = SimpleNamespace(steps=steps, span=5, prefilter=backend, undefined=policy)
+                    keep = {(m, s) for m, s in set(cases)
+                            if run(m, min(steps, 4), start=s, undefined=policy).status == "STEP_LIMIT"}
+                    expected = [case for case in cases if case in keep]
+                    self.assertEqual(list(_prefilter(iter(cases), args)), expected)
+
+    @unittest.skipUnless(os.environ.get("BBSOLVER_TEST_CUDA") == "1", "optional CUDA")
+    def test_cuda_prefix(self):
+        self.check_survivors("cuda")
+        self.check_survivors("cuda-auto")
+
+    def test_prefix_fallback(self):
+        with patch.dict(os.environ, BBSOLVER_NATIVE="0"):
+            self.check_survivors("cuda-auto")
+            args = SimpleNamespace(steps=0, span=5, prefilter="cuda", undefined="stop")
+            with self.assertRaises(_cbuild.BuildError):
+                list(_prefilter(iter(()), args))
 
     @unittest.skipUnless(os.environ.get("BBSOLVER_TEST_JAX") == "cpu", "optional JAX CPU")
     def test_jax_prefix(self):

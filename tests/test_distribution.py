@@ -86,6 +86,8 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(len(files), len(z.infolist()))
         self.assertEqual({n: d for n, d in files.items() if n.startswith("bbsolver/")},
                          {n: d for n, d in self.source.items() if n.startswith("bbsolver/")})
+        self.assertIn("bbsolver/_batch_cuda.py", files.keys())
+        self.assertIn("bbsolver/csrc/batch_cuda.cu", files.keys())
         metadata = BytesParser().parsebytes(files[info + "METADATA"])
         self.assertEqual(metadata["Name"], "bb-certsat")
         self.assertEqual(self.stem, "bb_certsat-" + metadata["Version"])
@@ -167,6 +169,15 @@ class DistributionTests(unittest.TestCase):
         record = self.invoke(*command, "--json")
         self.assertEqual(record.returncode, 0, record.stderr)
         self.assertEqual(json.loads(record.stdout)["steps"], 2)
+
+    def test_offline_cuda_fallback(self):
+        data = self.work / "tables.txt"
+        data.write_text("1RB1LB_1LA1RZ\n", encoding="ascii")
+        result = self.invoke("batch", str(data), "--steps", "6", "--backend", "cuda-auto", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)
+        self.assertEqual((row["backend"], row["status"], row["steps"], row["ones"]),
+                         ("python", "HALT", 6, 4))
 
     def test_offline_launcher_and_corruption(self):
         launcher = runpy.run_path(str(self.script))

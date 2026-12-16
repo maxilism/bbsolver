@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import nullcontext
 import heapq
-from itertools import islice
+from itertools import islice, tee
 import json
 import sys
 
@@ -54,7 +54,7 @@ def add_actions(actions):
                        help="keep the first reachable graph per start up to relabeling and reflection")
         p.add_argument("--hits-only", action="store_true", help="only emit strict retreat matches")
         if name == "rank":
-            p.add_argument("--prefilter", choices=("c", "jax-cpu", "jax-gpu", "jax-tpu"),
+            p.add_argument("--prefilter", choices=("c", "jax-cpu", "jax-gpu", "jax-tpu", "cuda", "cuda-auto"),
                            help="skip early terminals using a batched literal run")
             p.add_argument("--top", type=_limit(1, 10_000), default=10,
                            help="maximum live runs to keep (default 10)")
@@ -169,15 +169,16 @@ def _from_a(machine, start):
 
 def _prefilter(cases, args):
     """No run can reach the span cap in fewer than span - 1 moves."""
-    from ..batch import run_batch
+    from ..batch import _survival_mask
 
     budget = min(args.steps, args.span - 1)
-    while chunk := list(islice(cases, 128)):
-        inputs = (_from_a(m, s) for m, s in chunk)
-        results = run_batch(inputs, budget, backend=args.prefilter, undefined=args.undefined)
-        for case, result in zip(chunk, results, strict=True):
-            if result.status == "STEP_LIMIT":
-                yield case
+    # The mask is streamed in chunks bounded by both rows and slots.
+    to_run, original = tee(cases)
+    inputs = (_from_a(m, s) for m, s in to_run)
+    keep = _survival_mask(inputs, budget, backend=args.prefilter, undefined=args.undefined)
+    for live, case in zip(keep, original, strict=True):
+        if live:
+            yield case
 
 
 def _observations(args):

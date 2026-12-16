@@ -30,6 +30,11 @@ from . import _cbuild, nhcheck
 
 TABLE_RE = re.compile(r"(?:(?:[01][LR][A-HZ]|---){2})(?:_(?:[01][LR][A-HZ]|---){2}){0,7}")
 NGRAM_DEFAULT = "2,0,20000;4,0,50000;3,1,100000;8,0,200000;5,1,300000;12,0,400000"
+# Short closures before the million-step simulation. Keep the full searches
+# below for machines that exhaust these smaller budgets.
+REPWL_SCREEN = "2,2,1000;1,2,1000;3,2,1000;4,2,1000;6,2,1500;8,2,1500"
+NGRAM_SCREEN = ("6,0,4000,2;10,0,4000,4;16,0,6000,4;22,0,8000;28,0,8000;"
+                "24,0,8000;32,0,8000;40,0,8000;10,0,4000,12")
 REPWL_DEFAULT = ("2,2,50000;1,2,20000;3,2,50000;4,2,100000;2,3,50000;5,2,100000;6,2,100000;4,3,100000;"
                  "8,2,200000;1,3,20000;3,3,50000;6,3,100000;2,4,50000;7,2,200000;10,2,200000;12,2,200000")
 NGRAM_HISTORY = "2,3,200000;3,2,300000;4,2,400000;8,1,400000;16,0,400000"
@@ -70,27 +75,21 @@ _WIDE_STAGES = tuple(
             ngram=_cfg((n, 0, 3_000_000, b) for b in range(2, 16))) for n in (12, 20, 28, 36, 44, 56)])
 
 #: Stage lists by effort.  Every stage only sees the pairs that are still UNKNOWN.
-STAGES = {
-    "quick": (
-        dict(name="sim+ngram", prover="decide", steps=100_000, ngram=NGRAM_DEFAULT, repwl=""),
-    ),
-    "standard": (
-        dict(name="sim+ngram", prover="decide", steps=100_000, ngram=NGRAM_DEFAULT, repwl=""),
-        dict(name="repwl+history", prover="decide", steps=1_000_000, ngram=NGRAM_HISTORY, repwl=REPWL_DEFAULT,
-             repwl_first=True),
-        dict(name="phase-ngram", prover="decide", steps=1000, ngram=NGRAM_PHASE, repwl=""),
-        dict(name="far5", prover="far", max_states=5, nodes=200_000),
-    ),
-    "deep": (
-        dict(name="sim+ngram", prover="decide", steps=100_000, ngram=NGRAM_DEFAULT, repwl=""),
-        dict(name="repwl+history", prover="decide", steps=1_000_000, ngram=NGRAM_HISTORY, repwl=REPWL_DEFAULT,
-             repwl_first=True),
-        dict(name="phase-ngram", prover="decide", steps=1000, ngram=NGRAM_PHASE, repwl=""),
-        dict(name="far5", prover="far", max_states=5, nodes=200_000),
-        dict(name="sim1e9", prover="decide", steps=1_000_000_000, ngram="", repwl="", span=4_000_000),
-        dict(name="far7", prover="far", max_states=7, nodes=20_000_000),
-    ),
-}
+STAGES = {"quick": (
+    dict(name="sim+ngram", prover="decide", steps=100_000, ngram=NGRAM_DEFAULT, repwl=""),
+)}
+STAGES["standard"] = STAGES["quick"] + (
+    dict(name="short-closures", prover="decide", steps=0, skip_graph=True,
+         ngram=NGRAM_SCREEN, repwl=REPWL_SCREEN, repwl_first=True),
+    dict(name="repwl+history", prover="decide", steps=1_000_000, ngram=NGRAM_HISTORY, repwl=REPWL_DEFAULT,
+         repwl_first=True),
+    dict(name="phase-ngram", prover="decide", steps=1000, ngram=NGRAM_PHASE, repwl=""),
+    dict(name="far5", prover="far", max_states=5, nodes=200_000),
+)
+STAGES["deep"] = STAGES["standard"] + (
+    dict(name="sim1e9", prover="decide", steps=1_000_000_000, ngram="", repwl="", span=4_000_000),
+    dict(name="far7", prover="far", max_states=7, nodes=20_000_000),
+)
 # "wide" = the standard stages, then the wide prover settings, then the long simulation of "deep".  FAR with 7
 # DFA states is left to "deep": it costs minutes per open pair and "wide" is meant for large open sets.
 STAGES["wide"] = STAGES["standard"] + _WIDE_STAGES + STAGES["deep"][-2:-1]

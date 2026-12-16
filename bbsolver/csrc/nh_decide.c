@@ -37,7 +37,15 @@
 #endif
 
 #define MAXQ 8
-typedef struct { int8_t w[MAXQ][2], d[MAXQ][2], ns[MAXQ][2]; int Q; } TM;
+typedef struct { int8_t w[MAXQ][2], d[MAXQ][2], ns[MAXQ][2]; int Q; uint8_t read[MAXQ][2]; } TM;
+
+/* One recent result per worker and start state. Reuse is possible only
+ * if all rules inspected by simulation AND proof search still agree. */
+typedef struct {
+    TM table;
+    size_t size;
+    char body[8192];
+} Recent;
 
 /* Z or '-' in the next-state column = halt.  State letters A..H are real states. */
 static int parse_tm(const char* s, TM* tm) {
@@ -79,6 +87,7 @@ typedef struct {
     int64_t T;
     uint8_t *tape, *snapL, *snapR, *snapC;
     int sLmn, sLmx, sRmn, sRmx, sCmn, sCmx;
+    Recent recent[MAXQ];
 } SimW;
 
 static uint64_t *ZOB;
@@ -102,7 +111,7 @@ static void simw_init(SimW* w, int64_t T) {
     w->sLmn = w->sRmn = w->sCmn = 1; w->sLmx = w->sRmx = w->sCmx = 0;
 }
 
-static void sim_phase(const TM* tm, int st, SimW* W, Res* r) {
+static void sim_phase(TM* tm, int st, SimW* W, Res* r) {
     const int64_t T = W->T;
     const int C = (int)(tape_half(T) + 16);
     const int HLO = 8, HHI = 2 * C - 8;        /* stop (UNKNOWN) if the head leaves [HLO, HHI]; only possible with -S */
@@ -120,6 +129,7 @@ static void sim_phase(const TM* tm, int st, SimW* W, Res* r) {
        final increment also needs one bit more than a signed budget. */
     for (uint64_t t = 1; t <= (uint64_t)T; t++) {
         int sym = tape[h];
+        tm->read[s][sym] = 1;
         int nw = tm->w[s][sym], ns = tm->ns[s][sym];
         if (nw != sym) { tape[h] = (uint8_t)nw; ones += nw ? 1 : -1; hash ^= ZOB[h]; }
         h += tm->d[s][sym];
@@ -297,10 +307,11 @@ static int add_mid(NG* W, int q, uint32_t sym, uint64_t L, uint64_t R) {
  * n-gram left behind is filed under a position tag that no lookup uses, the closure loses tape content and "closes"
  * for machines that halt.  Longer histories are refused instead of being computed wrongly. */
 #define MAX_HISTORY 4
-static void emit_succ(NG* W, const TM* tm, int i, uint64_t x) {
+static void emit_succ(NG* W, TM* tm, int i, uint64_t x) {
     Mid c = W->mids[i];
     int q = c.qs & 7; uint32_t sym = (c.qs >> 3) & 0x1FFFFu; int ph = (int)(c.qs >> 20); int s = sym & 1;
     uint32_t nh = (((sym >> 1) << 4) | (uint32_t)(1 + 2 * q + s)) & W->histmask;
+    tm->read[q][s] = 1;
     uint32_t wsym = (uint32_t)tm->w[q][s] | (nh << 1);
     int ns = tm->ns[q][s];
     uint64_t Ln, Rn; uint32_t s2; int ph2;
@@ -319,7 +330,7 @@ static void emit_succ(NG* W, const TM* tm, int i, uint64_t x) {
 }
 
 /* add (phase-tagged) n-gram G to side z; if new, wake every mid config waiting for an extension of its (n-1)-gram */
-static void add_gram(NG* W, const TM* tm, int z, uint64_t G) {
+static void add_gram(NG* W, TM* tm, int z, uint64_t G) {
     Side* S = &W->S[z];
     uint32_t i = (uint32_t)mix64(G) & S->ghmask;
     while (S->gh[i]) {
@@ -337,7 +348,7 @@ static void add_gram(NG* W, const TM* tm, int z, uint64_t G) {
 }
 
 /* returns 1 = closed without halting (non-halting proved), 0 = abstract halt reached, -1 = cap overflow */
-static int ngram_cps(const TM* tm, int st, int n, int k, int B, NG* W) {
+static int ngram_cps(TM* tm, int st, int n, int k, int B, NG* W) {
     ng_reset(W);
     W->n = n; W->b = 1 + 4 * k; W->B = B;
     if (k < 0 || k > MAX_HISTORY || n * W->b > 60 || n < 1 || B < 1 || B > 15 || (B > 1 && n * W->b > 56)) return -1;
@@ -349,6 +360,7 @@ static int ngram_cps(const TM* tm, int st, int n, int k, int B, NG* W) {
     for (int i = 0; i < W->nM; i++) {
         Mid c = W->mids[i];
         int q = c.qs & 7; uint32_t sym = (c.qs >> 3) & 0x1FFFFu; int ph = (int)(c.qs >> 20); int s = sym & 1;
+        tm->read[q][s] = 1;
         if (tm->ns[q][s] < 0) return 0;
         uint32_t nh = (((sym >> 1) << 4) | (uint32_t)(1 + 2 * q + s)) & W->histmask;
         uint32_t wsym = (uint32_t)tm->w[q][s] | (nh << 1);
@@ -428,7 +440,7 @@ static void rw_add(RW* W, const RCfg* c) {
     W->off[W->nn] = (uint32_t)W->alen; W->alen += n; W->hslot[W->nn] = i; W->hs[i] = (uint32_t)(++W->nn);
 }
 /* block macro step; word bit j = cell j (cell 0 = leftmost).  returns 0 ok, 1 halt, 2 loops forever in block, 3 abort */
-static int rw_block(const TM* tm, RW* W, int len, int q, int dir, uint32_t word, uint32_t* w2, int* q2, int* ex) {
+static int rw_block(TM* tm, RW* W, int len, int q, int dir, uint32_t word, uint32_t* w2, int* q2, int* ex) {
     uint64_t key = ((uint64_t)word << 8) | ((uint64_t)q << 1) | (uint64_t)dir | (1ULL << 63);
     uint32_t i = (uint32_t)mix64(key) & W->mmask;
     while (W->mk[i]) {
@@ -445,6 +457,7 @@ static int rw_block(const TM* tm, RW* W, int len, int q, int dir, uint32_t word,
         kind = 2;
         for (int64_t t = 0; t < bound; t++) {
             int b = (int)(wv >> pos & 1u);
+            tm->read[s][b] = 1;
             int nw = tm->w[s][b], ns = tm->ns[s][b];
             wv = (wv & ~(1u << pos)) | ((uint32_t)nw << pos);
             pos += tm->d[s][b];
@@ -469,7 +482,7 @@ static int rw_push(RItem* st, int* n, uint32_t w, int T) {
     return 1;
 }
 /* returns 1 closed (non-halting proved), 0 halt reachable in the abstraction, -1 caps exceeded */
-static int repwl(const TM* tm, int st, int len, int T, RW* W) {
+static int repwl(TM* tm, int st, int len, int T, RW* W) {
     rw_reset(W);
     if (len < 1 || len > 24 || T < 1) return -1;
     RCfg c0; c0.q = st; c0.dir = 1; c0.nl = c0.nr = 0;
@@ -568,15 +581,12 @@ static RWCfg RCFG[32]; static int NRCFG = 0; static int RWMAXCAP = 16; static in
 
 static int SKIP_GRAPH = 0;
 
-static void decide(const char* tstr, int tlen, const TM* tm, int st, SimW* SW, NG* W, RW* RWs, int certs, SB* out) {
-    Res r; memset(&r, 0, sizeof(r));
-    char head[96];
-    snprintf(head, sizeof(head), "V\t%.*s\t%c\t", tlen, tstr, 'A' + st);
-    if (!SKIP_GRAPH && graph_nonhalt(tm, st)) { sb_printf(out, "%sNH_GRAPH\n", head); return; }
+static void solve(TM* tm, int st, SimW* SW, NG* W, RW* RWs, int certs, SB* out) {
+    Res r = {0};
     sim_phase(tm, st, SW, &r);
-    if (r.verdict == V_HALT) { sb_printf(out, "%sHALT\t%lld\t%d\n", head, (long long)r.steps, r.ones); return; }
-    if (r.verdict == V_CYCLER) { sb_printf(out, "%sNH_CYCLER\t%lld\t%lld\n", head, (long long)r.t0, (long long)r.t1); return; }
-    if (r.verdict == V_TC) { sb_printf(out, "%sNH_TC\t%c\t%lld\t%lld\n", head, r.side ? 'R' : 'L', (long long)r.t0, (long long)r.t1); return; }
+    if (r.verdict == V_HALT) { sb_printf(out, "HALT\t%lld\t%d\n", (long long)r.steps, r.ones); return; }
+    if (r.verdict == V_CYCLER) { sb_printf(out, "NH_CYCLER\t%lld\t%lld\n", (long long)r.t0, (long long)r.t1); return; }
+    if (r.verdict == V_TC) { sb_printf(out, "NH_TC\t%c\t%lld\t%lld\n", r.side ? 'R' : 'L', (long long)r.t0, (long long)r.t1); return; }
     for (int pass = 0; pass < 2; pass++) {
         if ((pass == 0) != (REPWL_FIRST != 0)) {
         for (int c = 0; c < NCFG; c++) {
@@ -584,7 +594,7 @@ static void decide(const char* tstr, int tlen, const TM* tm, int st, SimW* SW, N
             int ok = ngram_cps(tm, st, CFG[c].n, CFG[c].k, CFG[c].B, W);
             W->mcap = saved;
             if (ok == 1) {
-                sb_printf(out, "%sNH_NGRAM\t%d\t%d\t%d\t%d\t%d\t%d\n", head, CFG[c].n, CFG[c].k, W->S[0].ng, W->S[1].ng, W->nM, CFG[c].B);
+                sb_printf(out, "NH_NGRAM\t%d\t%d\t%d\t%d\t%d\t%d\n", CFG[c].n, CFG[c].k, W->S[0].ng, W->S[1].ng, W->nM, CFG[c].B);
                 if (certs) emit_cert(out, W);
                 return;
             }
@@ -595,14 +605,44 @@ static void decide(const char* tstr, int tlen, const TM* tm, int st, SimW* SW, N
             int ok = repwl(tm, st, RCFG[c].len, RCFG[c].T, RWs);
             RWs->ncap = saved;
             if (ok == 1) {
-                sb_printf(out, "%sNH_REPWL\t%d\t%d\t%d\n", head, RCFG[c].len, RCFG[c].T, RWs->nn);
+                sb_printf(out, "NH_REPWL\t%d\t%d\t%d\n", RCFG[c].len, RCFG[c].T, RWs->nn);
                 if (certs) rw_emit(out, RWs, RCFG[c].len);
                 return;
             }
         }
         }
     }
-    sb_printf(out, "%sUNKNOWN\t%lld\t%d\t%d\n", head, (long long)r.steps, r.span, r.ones);
+    sb_printf(out, "UNKNOWN\t%lld\t%d\t%d\n", (long long)r.steps, r.span, r.ones);
+}
+
+static int agrees(const TM* a, const TM* b) {
+    if (a->Q != b->Q) return 0;
+    for (int q = 0; q < a->Q; ++q)
+        for (int s = 0; s < 2; ++s)
+            if (a->read[q][s] && (a->ns[q][s] != b->ns[q][s] ||
+                    a->w[q][s] != b->w[q][s] || a->d[q][s] != b->d[q][s])) return 0;
+    return 1;
+}
+
+static void decide(const char* tstr, int tlen, TM* tm, int st, SimW* SW, NG* W, RW* RWs, int certs, SB* out) {
+    char head[96];
+    snprintf(head, sizeof(head), "V\t%.*s\t%c\t", tlen, tstr, 'A' + st);
+    if (!SKIP_GRAPH && graph_nonhalt(tm, st)) { sb_printf(out, "%sNH_GRAPH\n", head); return; }
+    sb_put(out, head, strlen(head));
+    Recent* recent = &SW->recent[st];
+    if (recent->size && agrees(&recent->table, tm)) {
+        sb_put(out, recent->body, recent->size);
+        return;
+    }
+    memset(tm->read, 0, sizeof(tm->read));
+    size_t begin = out->len;
+    solve(tm, st, SW, W, RWs, certs, out);
+    size_t size = out->len - begin;
+    if (size <= sizeof(recent->body)) {
+        recent->table = *tm;
+        memcpy(recent->body, out->buf + begin, size);
+        recent->size = size;
+    }
 }
 
 static int64_t read_limit(const char* text) {
@@ -693,7 +733,7 @@ int main(int argc, char** argv) {
             int tid = 0;
 #endif
             SB* out = &outs[i]; out->len = 0;
-            TM tm; char* ln = lines[i];
+            TM tm = {0}; char* ln = lines[i];
             int tlen = (int)strcspn(ln, "\t \n");
             if (parse_tm(ln, &tm) <= 0) { sb_printf(out, "E\tbad table: %.*s\n", tlen, ln); continue; }
             char sc = '*';

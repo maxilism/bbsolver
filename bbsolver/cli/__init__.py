@@ -113,7 +113,7 @@ def _proof_writer(args):
 def _listing(groups: Sequence[str]) -> str:
     titles = {"core": "Run and classify", "traces": "Trace and accelerate",
               "proofs": "Prove behavior", "extensions": "Trace plug-ins"}
-    labels = {"c": "C", "c++17": "C++17", "optional-c-jax": "optional C or JAX",
+    labels = {"c": "C", "c++17": "C++17", "optional-c-cuda-jax": "optional C, CUDA or JAX",
               "optional-c": "optional C", "optional-cpp": "optional C++17",
               "optional-c-cpp": "optional C or C++17"}
     lines = []

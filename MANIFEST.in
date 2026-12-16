@@ -8,6 +8,7 @@ include README.md
 include bbsolver/__init__.py
 include bbsolver/__main__.py
 include bbsolver/_batch_c.py
+include bbsolver/_batch_cuda.py
 include bbsolver/_batch_jax.py
 include bbsolver/_cbuild.py
 include bbsolver/_countdown_search.py
@@ -55,6 +56,7 @@ include bbsolver/crossing.py
 include bbsolver/crossing_search.py
 include bbsolver/csrc/__init__.py
 include bbsolver/csrc/batch.c
+include bbsolver/csrc/batch_cuda.cu
 include bbsolver/csrc/checked_alloc.h
 include bbsolver/csrc/edges.c
 include bbsolver/csrc/hl_sim.c
@@ -114,6 +116,7 @@ include examples/pairs.txt
 include pyproject.toml
 include tests/test_batch.py
 include tests/test_batch_c.py
+include tests/test_batch_cuda.py
 include tests/test_cert_cli.py
 include tests/test_cli.py
 include tests/test_cli_ux.py

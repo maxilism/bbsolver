@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Native setup](native.md) · [Block traces](block-traces.md)
 
-Use this workflow for compact **binary tables with 1–8 live states**
+Use this workflow for compact **binary tables with 1 to 8 live states**
 starting on a blank two-way tape. To search, you need a
 [C compiler](native.md). To check someone else's proof, you can
 use Python alone.
@@ -105,6 +105,15 @@ the raw `fields` instead of a table and verdict.
 | `deep` | Adds a billion-step stage and automata with up to seven states |
 | `wide` | Extends standard with more word lengths, thresholds, n-gram settings and the billion-step stage |
 
+After `quick`, the stronger presets try small repeated-word and n-gram
+searches before simulating a million steps. The stage appears as
+`short-closures` in results.
+
+For batches of edits, keep related tables together. A worker can reuse
+its last small result for the same start if every instruction read by
+simulation and proof search agrees. The checker still verifies each
+claim against its own table.
+
 Start with a small sample because the larger profiles can increase
 runtime and memory use sharply. The default is one prover thread.
 Increasing `--threads` requires OpenMP and uses additional memory.
@@ -179,7 +188,7 @@ position.
 
 ### Repeated words
 
-`NH_REPWL` partitions the tape into blocks of 1–24 cells. A `W` line
+`NH_REPWL` partitions the tape into blocks of 1 to 24 cells. A `W` line
 lists configurations of the form `state-direction|left|right`, such as
 `A>||` for the blank start. The direction `>` enters the right stack
 and `<` enters the left.

@@ -30,6 +30,9 @@ def _stages(method, effort):
         elif method == "far" and stage["prover"] == "far":
             yield stage
         elif method in ("ngram", "repwl") and stage.get(method):
+            # The dedicated RepWL pass already includes all the smaller budgets.
+            if method == "repwl" and stage["name"] == "short-closures":
+                continue
             yield dict(name=method + "/" + stage["name"], prover="decide", steps=0,
                        skip_graph=True, **{method: stage[method]})
 

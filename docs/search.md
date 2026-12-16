@@ -54,9 +54,11 @@ The default is a summary on a terminal and JSON Lines in a file.
   `--undefined 1RZ`.
 * `--backend auto` tries the C walker and falls back to Python.
   Select `--backend python` for literal replay. For large batches,
-  `rank --prefilter c` or `--prefilter jax-cpu`, `jax-gpu` or
-  `jax-tpu` can remove early terminals. The prefix ends by the
-  first possible width limit. Survivors start over for scoring.
+  `rank --prefilter` can remove early terminals using `c`,
+  [`cuda` or `cuda-auto`](batch.md#run-a-cuda-batch), `jax-cpu`,
+  `jax-gpu` or `jax-tpu`. The prefix ends by the
+  first possible width limit. C and CUDA return one byte per machine
+  indicating whether it reached the step limit. Survivors start over for scoring.
   The accelerator runs only that prefix. Setup and replay cost time,
   so measure performance on your own input.
 

@@ -67,7 +67,7 @@ typedef struct {
     uint8_t *origin;
     int32_t symbols, steps;
     Cursor cursor;
-    Observation *out;
+    int32_t index;
 } Lane;
 
 static inline void advance(Cursor *c, const Action *a) {
@@ -192,7 +192,7 @@ static Lane *run_pair(Lane *old, Lane *fresh, int32_t budget) {
 
 /* The first machine to finish a pair needs at most one more step.
  * The last machine in a batch can use its full remaining budget. */
-static void finish(Lane *lane, int32_t budget) {
+static void finish(Lane *lane, int32_t budget, Observation *out, uint8_t *keep) {
     int32_t steps = lane->steps, status = LIMIT;
     Cursor c = lane->cursor;
     for (;;) {
@@ -211,17 +211,23 @@ static void finish(Lane *lane, int32_t budget) {
             break;
         }
     }
-    int32_t state = c.row < 0 ? EXPLICIT_Z : c.row / lane->symbols;
-    int32_t head = (int32_t)(c.cell - lane->origin);
-    *lane->out = (Observation){status, steps, state, head, c.ones, c.nonblank};
+    lane->steps = steps;
+    lane->cursor = c;
+    if (keep) {
+        keep[lane->index] = status == LIMIT;
+    } else {
+        int32_t state = c.row < 0 ? EXPLICIT_Z : c.row / lane->symbols;
+        int32_t head = (int32_t)(c.cell - lane->origin);
+        out[lane->index] = (Observation){status, steps, state, head, c.ones, c.nonblank};
+    }
 }
 
 /* Each table starts with (states, symbols) followed by row-major triples
  * (write, move, destination), with -2 for a missing destination.
- * nwords counts int16_t values and count gives the capacity of out. */
-BB_API int32_t bb_run_batch(const int16_t *src, int32_t nwords, int32_t count,
-                            int32_t budget, int32_t normalize, Observation *out) {
-    if (!src || !out || count < 1 || count > MAX_BATCH ||
+ * The output is either a full observation or one survival byte per table. */
+static int32_t batch(const int16_t *src, int32_t nwords, int32_t count,
+                     int32_t budget, int32_t normalize, Observation *out, uint8_t *keep) {
+    if (!src || (!out && !keep) || count < 1 || count > MAX_BATCH ||
         nwords < 0 || nwords > 2 * count + 3 * MAX_SLOTS ||
         budget < 0 || budget > MAX_STEPS || (normalize != 0 && normalize != 1))
         return INVALID;
@@ -254,7 +260,7 @@ BB_API int32_t bb_run_batch(const int16_t *src, int32_t nwords, int32_t count,
         fresh->cursor = (Cursor){fresh->origin, 0, 0, 0};
         fresh->steps = 0;
         fresh->symbols = symbols;
-        fresh->out = out + i;
+        fresh->index = i;
 
         /* Long runs on small tables can reuse segments of tape history.
          * Large tables often thrash the cache. For them and short runs,
@@ -280,17 +286,27 @@ BB_API int32_t bb_run_batch(const int16_t *src, int32_t nwords, int32_t count,
             if (ready == pending) pending = fresh;
             fresh = ready;
         }
-        finish(ready, budget);
-        if (ready->out->nonblank && i + 1 < count) {
+        finish(ready, budget, out, keep);
+        if (ready->cursor.nonblank && i + 1 < count) {
             /* Clear only the cells this run could have reached. */
-            int32_t radius = ready->out->steps;
+            int32_t radius = ready->steps;
             memset(ready->origin - radius, 0, (size_t)radius * 2 + 1);
         }
     }
-    if (pending) finish(pending, budget);
+    if (pending) finish(pending, budget, out, keep);
     if (nwords == 0) rc = OK;
 done:
     free(lanes);
     free(tape);
     return rc;
+}
+
+BB_API int32_t bb_run_batch(const int16_t *src, int32_t nwords, int32_t count,
+                            int32_t budget, int32_t normalize, Observation *out) {
+    return batch(src, nwords, count, budget, normalize, out, NULL);
+}
+
+BB_API int32_t bb_filter_batch(const int16_t *src, int32_t nwords, int32_t count,
+                               int32_t budget, int32_t normalize, uint8_t *keep) {
+    return batch(src, nwords, count, budget, normalize, NULL, keep);
 }

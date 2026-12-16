@@ -66,7 +66,18 @@ class RunResult:
 
     def to_dict(self) -> dict[str, str | int | None]:
         """Return a fresh JSON-compatible dictionary of all fields."""
-        return asdict(self)
+        if type(self) is not RunResult:
+            return asdict(self)
+        return {
+            "status": self.status,
+            "steps": self.steps,
+            "state": self.state,
+            "state_index": self.state_index,
+            "head": self.head,
+            "ones": self.ones,
+            "nonblank": self.nonblank,
+            "halt_kind": self.halt_kind,
+        }
 
 
 def _tag_undefined(machine: Machine) -> _Table:

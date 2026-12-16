@@ -45,6 +45,7 @@ An explicit probe can initialize devices if JAX is installed. See
 | --- | --- | --- |
 | `run --fast` | C11 and Python `ctypes` | `run --no-fast` |
 | `batch --backend c` | C11 and Python `ctypes` | `batch --backend python` |
+| [`batch --backend cuda`](batch.md#run-a-cuda-batch) | NVIDIA GPU, driver, CUDA toolkit and C++17 | `batch --backend python` |
 | `accel --native` | C11 with 128-bit integers | `accel --python` |
 | `check-cert --checker c` or `both` | C11 | `check-cert --checker py` |
 | `decide` | C11, optional OpenMP | Replay existing claims with the Python checker |
@@ -64,8 +65,7 @@ evidence, the solver preserves that rejection. See
 Use GCC or Clang with the GNU-style command-line interface, a linker
 and the standard development headers. For C++ you also need the matching
 driver and standard library. Choose a compiler targeting this computer
-and make sure shared libraries match the architecture of your Python
-interpreter.
+and check that Python and the shared libraries target the same architecture.
 
 | Host | Build configuration |
 | --- | --- |
@@ -87,7 +87,8 @@ as some 32-bit targets do, you can still build the other engines.
 
 | Environment variable | Setting |
 | --- | --- |
-| `BBSOLVER_NATIVE` | Set to `0` to disable the C and C++ engines, including cached binaries. |
+| `BBSOLVER_NATIVE` | Set to `0` to disable the C, C++ and CUDA engines, including cached binaries. |
+| `BBSOLVER_NVCC` | CUDA compiler executable name or path. Defaults to `nvcc`. |
 | `BBSOLVER_CC` | One executable name or path. The default search order is `gcc`, `cc`, `clang`. |
 | `BBSOLVER_CXX` | One executable name or path. The default search order is `g++`, `c++`, `clang++`. |
 | `BBSOLVER_OPENMP` | Set to `0` to force serial prover builds. |

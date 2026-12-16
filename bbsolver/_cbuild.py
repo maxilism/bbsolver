@@ -24,9 +24,12 @@ _PROGRAMS = frozenset({
     "nh_decide.c", "nh_certcheck.c", "nh_far.c", "hl_sim.c",
     "packed_check.cpp", "packed_scan.cpp", "sweep_check.cpp", "sweep_scan.cpp",
 })
-_LIBRARIES = frozenset({"tmsim.c", "batch.c", "edges.c"})
+_CUDA = "batch_cuda.cu"
+_CUDA_ENV = ("BBSOLVER_NVCC", "NVCC_CCBIN", "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS", "CUDA_PATH")
+_LIBRARIES = frozenset({"tmsim.c", "batch.c", "edges.c", _CUDA})
 _HEADER = "checked_alloc.h"
 _serial_only = set()
+_cuda_pid = None
 
 
 class BuildError(RuntimeError):
@@ -64,6 +67,10 @@ def compiler():
 
 def cpp_compiler():
     return _driver("BBSOLVER_CXX", "C++17", ("g++", "c++", "clang++"))
+
+
+def cuda_compiler():
+    return _driver("BBSOLVER_NVCC", "CUDA", ("nvcc",))
 
 
 def _find(driver):
@@ -209,12 +216,19 @@ def build(name, *, shared=False, openmp=False, opt="-O2", std=None, extra=()):
     """Return (binary path, OpenMP enabled), compiling only on a cache miss."""
     if (shared and name not in _LIBRARIES) or (not shared and name not in _PROGRAMS):
         raise BuildError(f"unknown native target {name!r} (shared={shared})")
-    cpp = name.endswith(".cpp")
-    cc = cpp_compiler() if cpp else compiler()
+    cuda = name == _CUDA
+    cpp = name.endswith(".cpp") or cuda
+    suffix, link = _target(shared, sys.platform)
+    if cuda:
+        cc = cuda_compiler()
+        link = ["--shared", "--cudart=static"]
+        if os.name != "nt":
+            link.append("-Xcompiler=-fPIC")
+    else:
+        cc = cpp_compiler() if cpp else compiler()
     sources = {name: source_text(name).encode()}
     if b'#include "checked_alloc.h"' in sources[name]:
         sources[_HEADER] = source_text(_HEADER).encode()
-    suffix, link = _target(shared, sys.platform)
     std = std or ("c++17" if cpp else "c11")
     base_flags = [opt, f"-std={std}", *link, *extra]
     cache = cache_dir()
@@ -223,6 +237,8 @@ def build(name, *, shared=False, openmp=False, opt="-O2", std=None, extra=()):
         identity = (cc, meta.st_size, meta.st_mtime_ns, sys.platform, platform.machine(),
                     struct.calcsize("P"), sys.byteorder, os.environ.get("SDKROOT"),
                     os.environ.get("MACOSX_DEPLOYMENT_TARGET"))
+        if cuda:
+            identity += tuple(os.environ.get(k) for k in (*_CUDA_ENV, "PATH"))
         recipe = hashlib.sha256(repr(identity).encode())
         for filename, data in sources.items():
             recipe.update(filename.encode() + b"\0" + data + b"\0")
@@ -254,8 +270,8 @@ def build(name, *, shared=False, openmp=False, opt="-O2", std=None, extra=()):
 
 @lru_cache(maxsize=8)
 def _cdll(name, settings):
-    path, _ = build(name, shared=True, opt="-O3" if name == "tmsim.c" else "-O2")
-    driver = compiler()
+    path, _ = build(name, shared=True, opt="-O3" if name in ("tmsim.c", _CUDA) else "-O2")
+    driver = cuda_compiler() if name == _CUDA else compiler()
     # Windows restricts the default DLL search. Include the trusted compiler's
     # runtime directory only while resolving a newly built library.
     try:
@@ -269,10 +285,27 @@ def _cdll(name, settings):
 
 def load_library(name):
     """Reuse a loaded library while the compiler and cache settings stay the same."""
+    if name == _CUDA:
+        return load_cuda()
     # A fresh process checks the source and driver metadata on first use.
     keys = ("BBSOLVER_NATIVE", "BBSOLVER_CC", "BBSOLVER_CACHE", "PATH",
             "XDG_CACHE_HOME", "LOCALAPPDATA", "HOME", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET")
     return _cdll(name, tuple(os.environ.get(k) for k in keys))
+
+
+def load_cuda():
+    """Load the optional CUDA library lazily and keep its workspace in this process."""
+    global _cuda_pid
+    if _off("BBSOLVER_NATIVE"):
+        raise BuildError("native engines disabled by BBSOLVER_NATIVE=0")
+    # Guard before entering any cache or native lock. A fork may have
+    # copied the process while another thread was initializing CUDA.
+    pid = os.getpid()
+    if _cuda_pid is not None and _cuda_pid != pid:
+        raise BuildError("CUDA cannot be reused after fork. Start a fresh process with spawn")
+    _cuda_pid = pid
+    keys = (*_CUDA_ENV, "BBSOLVER_CACHE", "PATH", "XDG_CACHE_HOME", "LOCALAPPDATA", "HOME")
+    return _cdll(_CUDA, tuple(os.environ.get(k) for k in keys))
 
 
 def _probe(method):

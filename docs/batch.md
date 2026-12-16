@@ -70,7 +70,7 @@ assert [r.halt_kind for r in results] == ["normalized", "explicit"]
 assert [r.steps for r in results] == [2, 1]
 ```
 
-`run_batch(machines, steps, *, backend="python", batch_size=128, undefined="stop")`
+`run_batch(machines, steps, *, backend="python", batch_size=None, undefined="stop")`
 takes an iterable of parsed machines or table strings and starts
 validating and running them when you request the first result. For large
 inputs, iterate over the results directly to keep memory use independent
@@ -85,11 +85,39 @@ Use [`run`](machines.md) for a custom initial tape, head or state.
 | `auto` | The CLI defaults to auto, which chooses C when the first chunk has a total budget of at least 100,000 transitions and the library loads. Otherwise it uses Python. |
 | `python` | The Python API defaults to processing one table at a time using the standard library. |
 | `c` | Runs a chunk in one call to the [native interpreter](native.md), which may need to build a shared library on first use. |
+| `cuda` | Runs binary tables with up to eight live states on an NVIDIA GPU. |
+| `cuda-auto` | Tries CUDA for eligible tables and uses C, then Python, for the rest. |
 | `jax-cpu`, `jax-gpu`, `jax-tpu` | Runs a vectorized integer simulation on the first local JAX device of the requested platform. |
 
-The selected backend handles the whole stream, and an explicit request
-for C or JAX fails if that backend is unavailable. Auto never initializes
-JAX and respects `BBSOLVER_NATIVE=0` to disable native builds.
+An explicit request for C, CUDA or JAX fails if the engine is unavailable.
+`auto` uses only C and Python. Set `BBSOLVER_NATIVE=0` to disable C and CUDA.
+
+### Run a CUDA batch
+
+Install an NVIDIA driver and a CUDA toolkit with `nvcc` and a compatible
+C++17 host compiler. The first call builds and caches the library.
+
+```sh
+python3 -m bbsolver batch examples/batch.txt --steps 6 --backend cuda-auto
+printf '%s\n' '1RB1LB_1LA1RZ' '1LA---' | python3 -m bbsolver batch - --steps 65536 --backend cuda
+```
+
+The example file has three binary machines and one ternary machine.
+With CUDA available, the first three run on the GPU and the fourth runs
+on the CPU. Check each result's `backend` field. If CUDA fails, `cuda-auto`
+reruns the affected chunk on the CPU and stays there for the rest of the stream.
+
+For large jobs, feed one process many tables. It reuses a CUDA stream and
+about 67 MiB of device buffers, plus runtime overhead. Set
+`CUDA_VISIBLE_DEVICES` before starting each worker to select its GPU.
+Use `spawn` for new Python workers after CUDA starts.
+
+To compare the GPU with the Python reference from a source checkout, run
+
+```sh
+BBSOLVER_TEST_CUDA=1 python3 -m unittest discover -s tests -p test_batch_cuda.py -v
+python3 tools/benchmark.py --backends python,c,cuda --size 4096 --steps 4096
+```
 
 ### Check a JAX device
 
@@ -116,12 +144,13 @@ an NVIDIA Tesla T4 GPU and a TPU v5e.
 ### Bounds and memory
 
 * Set `--steps` to a value from 0 through 1,000,000 per machine and use
-  tables with 1–256 live states and 2–10 symbols. The CLI limits each line
+  tables with 1 to 256 live states and 2 to 10 symbols. The CLI limits each line
   to 65,536 bytes including its terminator, while the API limits table
   strings to 65,536 characters.
-* Set `--batch-size` from 1 through 4,096 to control the maximum number
-  of machines per chunk. The default is 128, with a separate limit of
-  1,048,576 transition slots. JAX pads tables to a few common sizes and
+* `--batch-size` caps the number of machines per chunk. For `cuda` and
+  `cuda-auto` the default and maximum are 65,536. Other backends default
+  to 128 and accept up to 4,096. Each chunk holds at most 1,048,576
+  transition slots. JAX pads tables to a few common sizes and
   splits chunks further to keep padded tables within the same slot limit.
 * The C interpreter reuses up to two tapes per chunk, storing each cell
   in one byte for a total of about 4 MB at the maximum step budget.
@@ -175,9 +204,8 @@ python3 tools/shards.py merge cluster-work cluster-results.jsonl
 Use the IDs printed by `split` for the array range. Here `%2` limits
 concurrency to two tasks. With `--wait` and `&&`, the merge runs only
 after every task succeeds. Add your site's account or partition options
-if required. For workers with [JAX GPU support](#check-a-jax-device),
-request one GPU per task with `--gres=gpu:1` and change the worker
-command to use `--backend jax-gpu`.
+if required. For GPU workers, request one GPU per task with
+`--gres=gpu:1` and use `--backend cuda-auto` or `--backend jax-gpu`.
 
 ## Compare throughput
 
