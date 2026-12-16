@@ -27,12 +27,12 @@ PowerShell and compare the result with its line in `SHA256SUMS`.
 Activate a virtual environment, then install the wheel and try a short run.
 
 ```sh
-python3 -m pip install --no-index --no-deps bb_certsat-0.5.0.dev0-py3-none-any.whl
+python3 -m pip install --no-index --no-deps bb_certsat-0.5.0-py3-none-any.whl
 bbsolver --version
 python3 -m bbsolver run 1RB---_1LZ--- --steps 2
 ```
 
-Expect `bbsolver 0.5.0.dev0` and a `HALT` result at step 2. On Windows,
+Expect `bbsolver 0.5.0` and a `HALT` result at step 2. On Windows,
 use `python` if that is the interpreter name in your environment.
 Installing the `bb-certsat` distribution gives you both the `bbsolver`
 command and the Python module of the same name.
@@ -77,7 +77,7 @@ For an offline install from the archive, activate a virtual environment
 that already has pip and setuptools 77 or newer.
 
 ```sh
-python3 -m pip install --no-index --no-deps --no-build-isolation bb_certsat-0.5.0.dev0.tar.gz
+python3 -m pip install --no-index --no-deps --no-build-isolation bb_certsat-0.5.0.tar.gz
 ```
 
 The usual `python3 -m pip install .` in a source checkout can contact
@@ -104,7 +104,7 @@ traversal and symlinks in those paths. It copies the listed files to a
 temporary tree, compares every packaged file under `bbsolver` with that
 snapshot and embeds the exact wheel in the standalone script.
 
-To reproduce the 0.5.0.dev0 files, use the same source bytes with Python
+To reproduce the 0.5.0 files, use the same source bytes with Python
 3.14.4, setuptools 84.2.1 and zlib 1.3.1. The distribution tests rebuild
 from the source archive and compare all four output files byte for byte.
 They also check wheel records and the launcher's response to a bad
