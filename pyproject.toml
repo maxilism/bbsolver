@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bb-certsat"
+dynamic = ["version"]
+description = "Simulate Turing machines and replay halting and nonhalting certificates"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["busy beaver", "Turing machine", "nonhalting", "certificate"]
+
+[project.optional-dependencies]
+jax = ["jax>=0.4.35"]
+
+[project.scripts]
+bbsolver = "bbsolver.cli:main"
+
+[tool.setuptools]
+packages = ["bbsolver", "bbsolver.cli", "bbsolver.csrc", "bbsolver.frontier"]
+include-package-data = true
+
+[tool.setuptools.dynamic]
+version = {attr = "bbsolver.__version__"}

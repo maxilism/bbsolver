@@ -1,0 +1,43 @@
+"""Run bbsolver offline from its embedded wheel using Python 3.10 or newer.
+
+@LICENSE@"""
+
+import base64
+import binascii
+import hashlib
+import io
+import os
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+
+SHA256 = "@SHA256@"
+WHEEL = (
+@PAYLOAD@
+)
+
+
+def launch():
+    if sys.version_info < (3, 10):
+        sys.exit("bbsolver requires Python 3.10 or newer")
+    try:
+        data = base64.b64decode(WHEEL, validate=True)
+    except (ValueError, binascii.Error):
+        sys.exit("Invalid embedded wheel")
+    if hashlib.sha256(data).hexdigest() != SHA256:
+        sys.exit("Embedded wheel checksum mismatch")
+
+    # Every invocation gets its own private directory, including in notebooks.
+    with TemporaryDirectory(prefix="bbsolver-") as home:
+        with ZipFile(io.BytesIO(data)) as archive:
+            archive.extractall(home)
+        sys.path.insert(0, home)
+        prior = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = home + (os.pathsep + prior if prior else "")
+        from bbsolver.cli import main
+        return main()
+
+
+if __name__ == "__main__":
+    sys.exit(launch())

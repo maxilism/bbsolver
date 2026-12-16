@@ -1,0 +1,4 @@
+# One table and one live start state per line.
+1RB---_1LZ--- A
+1RA1LA A
+1RB---_------ A
